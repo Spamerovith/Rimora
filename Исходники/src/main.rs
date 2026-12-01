@@ -275,7 +275,7 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRES
                 let _ = ScreenToClient(hwnd, &mut p);
                 let k = with(|a| a.gfx.as_ref().map_or(1.0, |g| g.scale)).unwrap_or(1.0);
                 let (x, y) = (p.x as f32 / k, p.y as f32 / k);
-                // Окно перетаскивается за шапку и за рамку.
+                // Окно перетаскивается за шапку и за края.
                 let edge = x < 18.0 || y < 18.0 || x > theme::W - 18.0 || y > theme::H - 18.0;
                 let busy = with(|a| a.ui.down || a.ui.zones.iter().any(|z| z.has(x, y))).unwrap_or(false);
                 if (y < 78.0 || edge) && !busy {
@@ -304,20 +304,12 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRES
             WM_LBUTTONDOWN | WM_LBUTTONDBLCLK => {
                 SetCapture(hwnd);
                 let (x, y) = pos(lp);
-                with(|a| {
-                    (a.ui.mx, a.ui.my) = (x, y);
-                    a.ui.down = true;
-                    a.ui.pressed = true;
-                });
+                with(|a| a.ui.press(x, y));
                 return LRESULT(0);
             }
             WM_LBUTTONUP => {
                 let (x, y) = pos(lp);
-                with(|a| {
-                    (a.ui.mx, a.ui.my) = (x, y);
-                    a.ui.released = a.ui.down;
-                    a.ui.down = false;
-                });
+                with(|a| a.ui.release(x, y));
                 let _ = ReleaseCapture();
                 return LRESULT(0);
             }
@@ -535,7 +527,8 @@ fn message_loop(hwnd: HWND) {
                 continue;
             }
             let wait = next.saturating_duration_since(Instant::now()).as_millis() as u32;
-            if wait > 0 {
+            let urgent = with(|a| a.gfx.is_some() && a.ui.pending()).unwrap_or(false);
+            if wait > 0 && !urgent {
                 MsgWaitForMultipleObjectsEx(None, wait, QS_ALLINPUT, MWMO_INPUTAVAILABLE);
                 if Instant::now() < next {
                     continue;

@@ -2,8 +2,8 @@
 1 ICON "rimora.ico"
 1 24 "rimora.manifest"
 1 VERSIONINFO
-FILEVERSION 1,1,0,0
-PRODUCTVERSION 1,1,0,0
+FILEVERSION 1,1,1,0
+PRODUCTVERSION 1,1,1,0
 BEGIN
   BLOCK "StringFileInfo"
   BEGIN
@@ -11,8 +11,8 @@ BEGIN
     BEGIN
       VALUE "FileDescription", "Rimora"
       VALUE "ProductName", "Rimora"
-      VALUE "FileVersion", "1.1.0"
-      VALUE "ProductVersion", "1.1.0"
+      VALUE "FileVersion", "1.1.1"
+      VALUE "ProductVersion", "1.1.1"
       VALUE "OriginalFilename", "Rimora.exe"
     END
   END

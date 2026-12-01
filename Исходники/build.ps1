@@ -21,7 +21,17 @@ try {
     if ($LASTEXITCODE) { throw 'Сборка не удалась' }
     $target = if ($env:CARGO_TARGET_DIR) { $env:CARGO_TARGET_DIR } else { Join-Path $src 'target' }
     $exe = Join-Path $target 'release\rimora.exe'
-    Get-ChildItem $out -Force | Remove-Item -Recurse -Force
+    # Запущенную программу удалить нельзя, но можно переместить в пределах диска: она продолжит работать.
+    $old = Join-Path $out 'Rimora.exe'
+    Remove-Item (Join-Path $target 'release\Rimora-prev-*.exe') -Force -ErrorAction SilentlyContinue
+    if (Test-Path -LiteralPath $old) {
+        try { [IO.File]::Delete($old) }
+        catch {
+            $aside = Join-Path $target "release\Rimora-prev-$([DateTime]::Now.Ticks).exe"
+            try { [IO.File]::Move($old, $aside) } catch { throw 'Файл Rimora.exe занят. Закройте программу и повторите.' }
+        }
+    }
+    Get-ChildItem -LiteralPath $out -Force | Remove-Item -Recurse -Force
     Copy-Item $exe (Join-Path $out 'Rimora.exe')
     Write-Host "Готово: $(Join-Path $out 'Rimora.exe')"
 } finally { Pop-Location }

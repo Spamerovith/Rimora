@@ -1,13 +1,12 @@
-// Rimora: окно-рамка, мыльный пузырь и пузыри внутри него. Один проход, без текстур.
+// Rimora: фон окна, мыльный пузырь и пузыри внутри него. Один проход, без текстур.
 // Сборка: build.ps1 компилирует этот файл в vs.cso и ps.cso.
 cbuffer C : register(b0)
 {
     float2 win;  float scale; float time;     // размер окна (dip), px/dip, секунды
     float2 bc;   float br;    float wob;      // центр и радиус пузыря, сила колебаний
     float2 mouse; float bulge; float ripple;  // направление курсора, его сила, возраст волны
-    float used;  float cached; float thr; float load;
     float spin;  float busy;  float flash; float count;
-    float4 ext;                               // x: видны ли внутренние пузыри
+    float load;  float inner; float2 pad;     // заполнение памяти, видны ли внутренние пузыри
     float4 item[40];                          // x, y, r, непрозрачность
     float4 icol[40];                          // rgb, выделение
 };
@@ -23,18 +22,6 @@ float sdRR(float2 p, float2 h, float r)
 {
     float2 q = abs(p) - h + r;
     return min(max(q.x, q.y), 0) + length(max(q, 0)) - r;
-}
-
-// Доля периметра от середины низа (0) до середины верха (1), симметрично по бокам.
-float arc(float2 p, float2 h, float r)
-{
-    float x = abs(p.x), y = p.y, a = h.x - r, b = h.y - r, c = PI * 0.5 * r;
-    float total = 2 * a + 2 * b + 2 * c, s;
-    if (x > a && y > b)       s = a + r * atan2(x - a, y - b);
-    else if (x > a && y < -b) s = a + c + 2 * b + r * atan2(-b - y, x - a);
-    else if (h.x - x < h.y - abs(y)) s = a + c + (b - y);
-    else                      s = y > 0 ? x : total - x;
-    return saturate(s / total);
 }
 
 float3 rotY(float3 v, float a) { float s, c; sincos(a, s, c); return float3(c * v.x + s * v.z, v.y, c * v.z - s * v.x); }
@@ -91,11 +78,8 @@ float4 ps(float4 pos : SV_Position) : SV_Target
     float2 p = pos.xy / scale;
     float2 h = win * 0.5, q = p - h;
 
-    // Форма окна едва заметно дышит, как на эскизе.
-    float2 hh = h - 8.0;
-    float s = arc(q, hh, 40.0);
-    float wave = sin(q.x * 0.013 + time * 0.55) * cos(q.y * 0.011 - time * 0.4);
-    float d = sdRR(q, hh, 40.0) + 1.8 * wave;
+    // Ровное окно со скруглёнными углами.
+    float d = sdRR(q, h, 28.0);
     float cover = saturate(0.5 - d * scale);
     if (cover <= 0) return 0;
 
@@ -103,20 +87,6 @@ float4 ps(float4 pos : SV_Position) : SV_Target
     tint = lerp(tint, float3(1.0, 0.22, 0.18), smoothstep(0.92, 0.98, load));
 
     float3 col = float3(0.0275, 0.0314, 0.055);
-
-    // Рамка-шкала: занято, кэш, свободно.
-    float fill = 1.0 - smoothstep(used - 0.002, used + 0.002, s);
-    float fc = 1.0 - smoothstep(used + cached - 0.002, used + cached + 0.002, s);
-    float width = 10.0 + (0.9 + busy) * sin(s * 42.0 - time * 2.0) * fill;
-    float band = saturate((d + width) * scale + 0.5);
-    float3 fu = lerp(float3(0.290, 0.329, 0.902), tint, smoothstep(0.84, 0.94, load) * 0.85);
-    fu *= 0.90 + 0.22 * sin(s * 11.0 - time * 1.3) + 0.5 * busy * pow(0.5 + 0.5 * sin(s * 18.0 + time * 9.0), 6.0);
-    float3 fr = lerp(float3(0.082, 0.094, 0.169), float3(0.169, 0.200, 0.565), fc);
-    fr = lerp(fr, fu, fill);
-    float tick = thr > 0 ? smoothstep(0.0034, 0.0020, abs(s - thr)) : 0;
-    fr = lerp(fr, float3(0.95, 0.96, 1.0), tick);
-    fr += flash * float3(0.10, 0.45, 0.65) * (1 - fill);
-    col = lerp(col, fr, band);
 
     // Мелкие пузыри: программы, части памяти и капли при очистке.
     [loop] for (int i = 0; i < (int)count; i++)
@@ -175,7 +145,7 @@ float4 ps(float4 pos : SV_Position) : SV_Target
             float3 r = reflect(float3(0, 0, 1), n);
             float3 rb = reflect(float3(0, 0, 1), float3(-n.x, -n.y, n.z));
             float3 kd = normalize(float3(-0.72, -0.76, -0.16));
-            float shine = 1.0 - 0.80 * ext.x;
+            float shine = 1.0 - 0.80 * inner;
             float key = softbox(r, kd, float2(0.21, 0.27)) * shine;
             float side = softbox(r, normalize(float3(0.85, 0.35, -0.10)), float2(0.12, 0.45)) * shine;
             float bk = softbox(rb, kd, float2(0.21, 0.27)) * shine;

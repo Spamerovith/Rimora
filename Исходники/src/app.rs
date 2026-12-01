@@ -88,7 +88,6 @@ pub struct App {
     cx: Spring,
     cy: Spring,
     load: f32,
-    cache: f32,
     pct: f32,
     time: f32,
     spin: f32,
@@ -253,7 +252,6 @@ impl App {
             cx: Spring::at(BUBBLE[0]),
             cy: Spring::at(BUBBLE[1]),
             load: mem.load(),
-            cache: 0.0,
             pct: mem.load() * 100.0,
             time: (unix() % 600) as f32,
             spin: 0.0,
@@ -642,9 +640,7 @@ impl App {
     fn animate(&mut self, dt: f32, still: bool) {
         let ease = |k: f32| if still { 1.0 } else { 1.0 - (-dt * k).exp() };
         let m = &self.mem;
-        let cache = m.lists.map_or(m.avail, |l| l.standby) as f32 / m.total as f32;
         self.load += (m.load() - self.load) * ease(3.5);
-        self.cache += (cache - self.cache) * ease(3.5);
         self.pct += (m.load() * 100.0 - self.pct) * ease(4.0);
         let target = self.settings as u32 as f32;
         let step = if still { 1.0 } else { dt / 0.30 };
@@ -710,15 +706,13 @@ impl App {
             mouse: self.mouse,
             bulge: self.bulge,
             ripple: if still { 9.0 } else { self.ripple },
-            used: self.load,
-            cached: self.cache,
-            thr: if self.cfg.auto_pct { self.cfg.auto_pct_val as f32 / 100.0 } else { 0.0 },
-            load: self.load,
             spin: self.spin,
             busy: self.busy,
             flash: self.flash,
             count: 0.0,
-            ext: [self.inner, 0.0, 0.0, 0.0],
+            load: self.load,
+            inner: self.inner,
+            pad: [0.0; 2],
             item: [[0.0; 4]; MAX_ITEMS],
             icol: [[0.0; 4]; MAX_ITEMS],
         };
@@ -777,8 +771,11 @@ impl App {
 
     fn bubble_input(&mut self) {
         let (cx, cy, r) = (self.cx.x, self.cy.x, self.radius.x);
-        let (dx, dy) = (self.ui.mx - cx, self.ui.my - cy);
-        let inside = self.ui.enabled && dx * dx + dy * dy < r * r;
+        let enabled = self.ui.enabled;
+        let over = |(x, y): (f32, f32)| enabled && (x - cx).powi(2) + (y - cy).powi(2) < r * r;
+        let at = if self.ui.pressed { self.ui.press_at } else { (self.ui.mx, self.ui.my) };
+        let (dx, dy) = (at.0 - cx, at.1 - cy);
+        let inside = over(at);
         let big = 162.0 + 26.0 * self.mem.load();
         let zoom = big / r.max(1.0);
         if self.drag.is_none() {
@@ -788,21 +785,22 @@ impl App {
             self.ui.hand = true;
         }
         if inside && self.ui.pressed {
-            self.drag = Some((self.ui.mx, self.ui.mx, 0.0));
+            self.drag = Some((at.0, at.0, 0.0));
             self.ripple = 0.0;
             self.ui.clear_focus();
         }
         if let Some((_, last, moved)) = &mut self.drag {
             // Перетаскивание раскручивает пузырь.
-            let d = self.ui.mx - *last;
-            *last = self.ui.mx;
+            let x = if self.ui.released { self.ui.release_at.0 } else { self.ui.mx };
+            let d = x - *last;
+            *last = x;
             *moved += d.abs();
             if *moved > 4.0 && self.ui.dt > 0.0 {
                 let v = (d / r.max(1.0) / self.ui.dt).clamp(-9.0, 9.0);
                 self.spin_v += (v - self.spin_v) * 0.35;
             }
             if self.ui.released || !self.ui.down {
-                let click = *moved <= 4.0 && inside;
+                let click = self.ui.released && *moved <= 4.0 && over(self.ui.release_at);
                 self.drag = None;
                 if click {
                     self.bubble_click();

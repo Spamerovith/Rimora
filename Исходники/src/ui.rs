@@ -21,6 +21,9 @@ pub struct Ui {
     pub down: bool,
     pub pressed: bool,
     pub released: bool,
+    /// Где именно нажали и отпустили: к следующему кадру курсор может уйти.
+    pub press_at: (f32, f32),
+    pub release_at: (f32, f32),
     pub wheel: f32,
     pub tab: i32,
     pub enter: bool,
@@ -98,6 +101,25 @@ impl Ui {
         self.edit = None;
     }
 
+    pub fn press(&mut self, x: f32, y: f32) {
+        (self.mx, self.my) = (x, y);
+        self.press_at = (x, y);
+        self.down = true;
+        self.pressed = true;
+    }
+
+    pub fn release(&mut self, x: f32, y: f32) {
+        (self.mx, self.my) = (x, y);
+        self.release_at = (x, y);
+        self.released = self.down;
+        self.down = false;
+    }
+
+    /// Есть ввод, на который нужно ответить сразу, не дожидаясь очередного кадра.
+    pub fn pending(&self) -> bool {
+        self.pressed || self.released || self.wheel != 0.0 || self.tab != 0 || self.enter || self.backspace || !self.chars.is_empty()
+    }
+
     pub fn editing(&self) -> bool {
         self.edit.is_some()
     }
@@ -113,7 +135,9 @@ impl Ui {
     }
 
     pub fn act(&mut self, id: u32, r: Rect) -> Act {
-        let inside = self.enabled && r.has(self.mx, self.my) && self.clip.is_none_or(|c| c.has(self.mx, self.my));
+        let (enabled, clip) = (self.enabled, self.clip);
+        let over = |(x, y): (f32, f32)| enabled && r.has(x, y) && clip.is_none_or(|c| c.has(x, y));
+        let inside = over((self.mx, self.my));
         if self.enabled {
             self.order.push(id);
             self.next_zones.push(r);
@@ -121,13 +145,13 @@ impl Ui {
         if inside {
             self.hand = true;
         }
-        if self.pressed && inside {
+        if self.pressed && over(self.press_at) {
             self.active = id;
             self.focus = id;
             self.kbd = false;
         }
         let held = self.active == id && inside && self.down;
-        let mut clicked = self.released && self.active == id && inside;
+        let mut clicked = self.released && self.active == id && over(self.release_at);
         let focused = self.enabled && self.focus == id;
         if focused {
             self.focus_rect = Some(r);
@@ -359,7 +383,40 @@ fn smart(v: u32, dir: i64) -> i64 {
 
 #[cfg(test)]
 mod tests {
-    use super::smart;
+    use super::{smart, Rect, Ui};
+
+    fn frame(ui: &mut Ui, r: Rect) -> bool {
+        ui.begin(0.016, true);
+        ui.enabled = true;
+        let clicked = ui.act(1, r).clicked;
+        ui.end();
+        clicked
+    }
+
+    #[test]
+    fn click_survives_cursor_leaving_before_the_frame() {
+        let r = Rect::new(10.0, 10.0, 40.0, 40.0);
+        // Нажали и отпустили между кадрами, курсор уже ушёл.
+        let mut ui = Ui::default();
+        ui.press(20.0, 20.0);
+        ui.release(22.0, 20.0);
+        (ui.mx, ui.my) = (-1000.0, -1000.0);
+        assert!(ui.pending());
+        assert!(frame(&mut ui, r));
+        assert!(!ui.pending() && !frame(&mut ui, r), "клик срабатывает один раз");
+        // То же, но кадр успел пройти между нажатием и отпусканием.
+        ui.press(20.0, 20.0);
+        (ui.mx, ui.my) = (-1000.0, -1000.0);
+        assert!(!frame(&mut ui, r));
+        ui.release(22.0, 20.0);
+        (ui.mx, ui.my) = (-1000.0, -1000.0);
+        assert!(frame(&mut ui, r));
+        // Увели курсор и отпустили снаружи: это отмена, а не клик.
+        ui.press(20.0, 20.0);
+        assert!(!frame(&mut ui, r));
+        ui.release(200.0, 200.0);
+        assert!(!frame(&mut ui, r));
+    }
 
     #[test]
     fn smart_steps_are_reversible() {
