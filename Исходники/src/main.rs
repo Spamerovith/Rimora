@@ -5,6 +5,7 @@ mod bubble;
 mod clean;
 mod config;
 mod gfx;
+mod patient;
 mod startup;
 mod sys;
 mod theme;
@@ -28,6 +29,9 @@ use windows::Win32::UI::Controls::WM_MOUSELEAVE;
 use windows::Win32::UI::HiDpi::*;
 use windows::Win32::UI::Input::KeyboardAndMouse::*;
 use windows::Win32::UI::WindowsAndMessaging::*;
+
+#[global_allocator]
+static HEAP: patient::Patient = patient::Patient;
 
 const CLASS: PCWSTR = w!("RimoraMainWindow");
 const TIMER_TICK: usize = 1;
@@ -179,7 +183,7 @@ fn run_actions(hwnd: HWND) {
             Action::Clean(s) => clean_now(hwnd, s),
             Action::TrimApp(exe) => {
                 let h = hwnd.0 as usize;
-                std::thread::spawn(move || {
+                patient::spawn(move || {
                     let freed = clean::trim_app(&exe);
                     unsafe {
                         let _ = PostMessageW(Some(HWND(h as *mut _)), WM_TRIMMED, WPARAM(freed as usize), LPARAM(0));
@@ -672,7 +676,7 @@ fn main() {
         SetTimer(Some(hwnd), TIMER_TICK, 1000, None);
         if elevated {
             let h = hwnd.0 as usize;
-            std::thread::spawn(move || {
+            patient::spawn(move || {
                 let on = startup::sync_autostart();
                 let _ = PostMessageW(Some(HWND(h as *mut _)), WM_AUTOSTART, WPARAM(on as usize), LPARAM(0));
             });

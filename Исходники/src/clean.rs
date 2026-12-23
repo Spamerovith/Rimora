@@ -206,7 +206,7 @@ fn flush_volumes() -> Result<(), i32> {
     let mask = unsafe { GetLogicalDrives() };
     std::thread::scope(|s| {
         for i in (0..26u32).filter(|i| mask & (1 << i) != 0) {
-            s.spawn(move || unsafe {
+            let flush = move || unsafe {
                 let letter = (b'A' + i as u8) as char;
                 let root = sys::wide(&format!("{letter}:\\"));
                 if GetDriveTypeW(PCWSTR(root.as_ptr())) != 3 {
@@ -225,7 +225,11 @@ fn flush_volumes() -> Result<(), i32> {
                     let _ = FlushFileBuffers(h);
                     let _ = CloseHandle(h);
                 }
-            });
+            };
+            // Памяти на поток может не хватить: тогда работаем в текущем.
+            if std::thread::Builder::new().spawn_scoped(s, flush).is_err() {
+                flush();
+            }
         }
     });
     Ok(())
@@ -251,17 +255,20 @@ fn trim(spare: &HashSet<u32>, base: u32, span: u32) {
         .collect();
     let next = AtomicUsize::new(0);
     let workers = std::thread::available_parallelism().map_or(2, |n| n.get()).clamp(1, 8);
+    let work = || loop {
+        let i = next.fetch_add(1, Relaxed);
+        let Some(pid) = pids.get(i) else { break };
+        trim_pid(*pid);
+        PROGRESS.fetch_max(base + (span as usize * i / pids.len()) as u32, Relaxed);
+    };
+    // Текущий поток тоже работает, поэтому очистка идёт, даже если новые создать не удалось.
     std::thread::scope(|s| {
-        for _ in 0..workers {
-            s.spawn(|| {
-                loop {
-                    let i = next.fetch_add(1, Relaxed);
-                    let Some(pid) = pids.get(i) else { break };
-                    trim_pid(*pid);
-                    PROGRESS.fetch_max(base + (span as usize * i / pids.len()) as u32, Relaxed);
-                }
-            });
+        for _ in 1..workers {
+            if std::thread::Builder::new().spawn_scoped(s, work).is_err() {
+                break;
+            }
         }
+        work();
     });
 }
 

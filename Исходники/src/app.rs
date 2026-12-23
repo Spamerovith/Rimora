@@ -4,6 +4,7 @@ use crate::bubble::{Drop, Field, Spring, Want};
 use crate::clean::{self, Job, Report, Source};
 use crate::config::{self, Config};
 use crate::gfx::{Align, Gfx, Rect, Scene, MAX_ITEMS};
+use crate::patient;
 use crate::sys::{self, plural, size, Mem, Sampler, Snapshot};
 use crate::theme::*;
 use crate::tray::Tray;
@@ -63,7 +64,8 @@ pub struct App {
     pub focused: bool,
     pub in_game: bool,
     pub shared: Arc<Shared>,
-    pub sampler: std::thread::Thread,
+    /// None, если при запуске не хватило памяти на поток: создаётся при показе окна.
+    sampler: Option<std::thread::Thread>,
     pub view: View,
     pub selected: Option<String>,
     pub mem: Mem,
@@ -184,36 +186,46 @@ struct Part {
     color: Rgb,
 }
 
+/// Поток, который опрашивает процессы, пока окно видно.
+fn start_sampler(shared: &Arc<Shared>) -> Option<std::thread::Thread> {
+    let s = shared.clone();
+    let handle = patient::spawn(move || {
+        let mut sampler = Sampler::default();
+        unsafe {
+            let _ = windows::Win32::System::Com::CoInitializeEx(
+                None,
+                windows::Win32::System::Com::COINIT_APARTMENTTHREADED,
+            );
+        }
+        loop {
+            if !s.active.load(Relaxed) {
+                std::thread::park();
+                continue;
+            }
+            let mut snap = sampler.sample();
+            if let Ok(mut slot) = s.slot.lock() {
+                // Значки передаются один раз: не теряем те, что ещё не забрали.
+                if let Some(old) = slot.take() {
+                    snap.icons.extend(old.icons);
+                }
+                *slot = Some(snap);
+            }
+            std::thread::park_timeout(Duration::from_millis(1500));
+        }
+    })?;
+    Some(handle.thread().clone())
+}
+
+/// Пауза после автоочистки, которая не помогла: растёт до 10 минут,
+/// но не бывает короче паузы из настроек.
+fn next_backoff(prev: u64, cooldown: u64) -> u64 {
+    (prev * 2).max(cooldown * 2).min(cooldown.max(600))
+}
+
 impl App {
     pub fn new(hwnd: HWND, cfg: Config, elevated: bool) -> App {
         let shared = Arc::new(Shared { active: AtomicBool::new(false), slot: Mutex::new(None) });
-        let s = shared.clone();
-        let sampler = std::thread::spawn(move || {
-            let mut sampler = Sampler::default();
-            unsafe {
-                let _ = windows::Win32::System::Com::CoInitializeEx(
-                    None,
-                    windows::Win32::System::Com::COINIT_APARTMENTTHREADED,
-                );
-            }
-            loop {
-                if !s.active.load(Relaxed) {
-                    std::thread::park();
-                    continue;
-                }
-                let mut snap = sampler.sample();
-                if let Ok(mut slot) = s.slot.lock() {
-                    // Значки передаются один раз: не теряем те, что ещё не забрали.
-                    if let Some(old) = slot.take() {
-                        snap.icons.extend(old.icons);
-                    }
-                    *slot = Some(snap);
-                }
-                std::thread::park_timeout(Duration::from_millis(1500));
-            }
-        })
-        .thread()
-        .clone();
+        let sampler = start_sampler(&shared);
         let mem = Mem::read();
         let now = Instant::now();
         App {
@@ -274,10 +286,19 @@ impl App {
         }
     }
 
-    pub fn set_active(&self, on: bool) {
+    pub fn set_active(&mut self, on: bool) {
         self.shared.active.store(on, Relaxed);
         if on {
-            self.sampler.unpark();
+            if self.sampler.is_none() {
+                self.sampler = start_sampler(&self.shared);
+            }
+            self.wake_sampler();
+        }
+    }
+
+    fn wake_sampler(&self) {
+        if let Some(t) = &self.sampler {
+            t.unpark();
         }
     }
 
@@ -317,12 +338,15 @@ impl App {
         }
         self.update = Status::Checking;
         let hwnd = self.hwnd.0 as usize;
-        std::thread::spawn(move || {
+        let started = patient::spawn(move || {
             let res = Box::into_raw(Box::new(update::check()));
             unsafe {
                 let _ = PostMessageW(Some(HWND(hwnd as *mut _)), WM_UPDATE, WPARAM(0), LPARAM(res as isize));
             }
         });
+        if started.is_none() {
+            self.update_checked(Err("Не хватает памяти".into()));
+        }
     }
 
     pub fn update_checked(&mut self, res: update::Outcome) {
@@ -376,18 +400,23 @@ impl App {
         if self.cleaning {
             return;
         }
-        self.cleaning = true;
         self.progress = 0.0;
         self.message = None;
         clean::PROGRESS.store(0, Relaxed);
         let job = self.job(source);
         let hwnd = self.hwnd.0 as usize;
-        std::thread::spawn(move || {
+        self.cleaning = patient::spawn(move || {
             let rep = Box::into_raw(Box::new(clean::run(&job)));
             unsafe {
                 let _ = PostMessageW(Some(HWND(hwnd as *mut _)), WM_CLEANED, WPARAM(0), LPARAM(rep as isize));
             }
-        });
+        })
+        .is_some();
+        if !self.cleaning {
+            // Не хватило памяти даже на поток: повторим после обычной паузы.
+            self.last_clean = Instant::now();
+            self.say("Очистка не началась".into(), "Windows не хватает памяти, попробуйте ещё раз".into());
+        }
     }
 
     pub fn job(&self, source: Source) -> Job {
@@ -411,7 +440,7 @@ impl App {
         // Если порог не взят, повторяем всё реже, чтобы не мешать работе.
         let high = self.cfg.auto_pct && self.mem.load() * 100.0 >= self.cfg.auto_pct_val as f32;
         self.backoff = match source {
-            Source::AutoPercent if high => (self.backoff * 2).clamp(self.cfg.cooldown as u64 * 2, 600),
+            Source::AutoPercent if high => next_backoff(self.backoff, self.cfg.cooldown as u64),
             _ => 0,
         };
         record(&mut self.cfg, &rep);
@@ -439,12 +468,12 @@ impl App {
             self.drops = Drop::burst((6.0 + gb * 3.0).min(22.0) as usize, [self.cx.x, self.cy.x], self.radius.x);
         }
         self.tray.update(self.hwnd, &self.cfg, &self.mem);
-        self.sampler.unpark();
+        self.wake_sampler();
     }
 
     pub fn say(&mut self, title: String, sub: String) {
         self.message = Some((title, sub, Instant::now()));
-        self.sampler.unpark();
+        self.wake_sampler();
     }
 
     /// Освобождает всё, что нужно только для видимого окна.
@@ -1305,6 +1334,14 @@ mod tests {
         assert!(a.update_due(false).is_some(), "кнопка работает и без автообновления");
         a.cleaning = true;
         assert!(a.update_due(false).is_none(), "очистку не прерываем");
+    }
+
+    #[test]
+    fn backoff_works_for_any_cooldown() {
+        assert_eq!([0, 60, 400].map(|b| next_backoff(b, 30)), [60, 120, 600]);
+        // Раньше пауза длиннее 300 с здесь аварийно завершала программу.
+        assert_eq!([0, 600].map(|b| next_backoff(b, 301)), [600, 600]);
+        assert_eq!(next_backoff(0, 3600), 3600);
     }
 
     #[test]

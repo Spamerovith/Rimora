@@ -239,7 +239,7 @@ pub fn install(r: &Ready, restart: Option<&[&str]>) -> Result<(), String> {
 
 /// Удаляет прежнюю версию, когда её процесс завершится.
 pub fn cleanup() {
-    std::thread::spawn(|| {
+    crate::patient::spawn(|| {
         let Ok((_, _, old)) = paths() else { return };
         for _ in 0..40 {
             if !old.exists() || std::fs::remove_file(&old).is_ok() {
